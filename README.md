@@ -73,6 +73,20 @@ Pure Python, standard library only, no ROS install needed on the laptop
 Not yet: retrieval over bags, a benchmark of the local model against the
 cloud agent, onboard deployment.
 
+## Measured so far
+
+Three runs on the big PC against replayed 2026-07-12 wet-test data, with the
+DVL publisher paused while the IMU kept running (`runs/`):
+
+| run | change | time to correct diagnosis | false reports |
+| --- | --- | --- | --- |
+| 01 | serial probes, ~37 s per snapshot | 63 s | 0 |
+| 02 | all probes in one parallel call | ~1 s | 4 (probe missed a live publisher in a 3 s window) |
+| 03 | 4 s window, report only after 2 agreeing snapshots | **9 s** | **0** |
+
+Each time the rules named the right sensor, the live sensor it was distinguished
+from, and the matching playbook entry first. No model was involved.
+
 ## Quick start
 
 ```bash
@@ -88,8 +102,13 @@ barracuda-supervisor --container barracuda-barracuda-sim triage
 ```
 
 ```bash
-barracuda-supervisor --container barracuda-barracuda-sim watch --interval 10 --log runs/watch.jsonl
+barracuda-supervisor --container barracuda-barracuda-sim watch --interval 2 --confirm 2 --log runs/watch.jsonl
 ```
+
+`watch` re-snapshots every `--interval` seconds and prints only when the
+findings change, after `--confirm` consecutive snapshots agree (a single
+snapshot of "no messages" is usually the probe, not the robot). Expect a
+confirmed report about 9 s after a fault.
 
 Save a snapshot to replay later or hand to a model:
 
