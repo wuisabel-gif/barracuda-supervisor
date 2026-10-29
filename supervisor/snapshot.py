@@ -102,29 +102,48 @@ class Runner:
 _RATE = re.compile(r"average rate:\s*([0-9.]+)")
 
 
+def probe_script(present: list[str], health: list[str], hz_window_s: int) -> str:
+    """One shell script that measures every present topic at once and prints
+    `HZ <topic> <rate|none>` and `HEALTH <topic> <true|false|none>` lines.
+    Serial probing cost ~37 s per snapshot on the first live run; this is ~hz_window_s."""
+    lines = ["d=$(mktemp -d)"]
+    for i, t in enumerate(present):
+        lines.append(f"timeout {hz_window_s} ros2 topic hz --window 20 {t} > $d/hz{i} 2>/dev/null &")
+    for i, t in enumerate(health):
+        lines.append(f"timeout {hz_window_s} ros2 topic echo --once {t} > $d/h{i} 2>/dev/null &")
+    lines.append("wait")
+    for i, t in enumerate(present):
+        lines.append(f"echo HZ {t} $(grep -o 'average rate: [0-9.]*' $d/hz{i} | tail -1 | awk '{{print $3}}')")
+    for i, t in enumerate(health):
+        lines.append(f"echo HEALTH {t} $(grep -o -i 'data: *[a-z]*' $d/h{i} | head -1 | awk '{{print tolower($2)}}')")
+    lines.append("rm -rf $d")
+    return "\n".join(lines)
+
+
+def parse_probe(out: str) -> tuple[dict[str, Optional[float]], dict[str, Optional[bool]]]:
+    rates: dict[str, Optional[float]] = {}
+    flags: dict[str, Optional[bool]] = {}
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) >= 2 and parts[0] == "HZ":
+            rates[parts[1]] = float(parts[2]) if len(parts) > 2 else None
+        elif len(parts) >= 2 and parts[0] == "HEALTH":
+            flags[parts[1]] = (parts[2] == "true") if len(parts) > 2 and parts[2] in ("true", "false") else None
+    return rates, flags
+
+
 def collect(runner: Runner, hz_window_s: int = 3, log_lines: int = 40,
             log_container: Optional[str] = None) -> Snapshot:
     """Take a snapshot. Every probe is read-only."""
     listed = set(runner.run("ros2 topic list 2>/dev/null").split())
     # A probe that could not run is not an empty graph: say which.
     note = f"probe failed: {runner.last_error}" if (not listed and runner.last_error) else ""
-    topics: dict[str, TopicState] = {}
-    for name in ALL_TOPICS:
-        if name not in listed:
-            topics[name] = TopicState(present=False, hz=None)
-            continue
-        out = runner.run(f"timeout {hz_window_s} ros2 topic hz --window 20 {name} 2>/dev/null")
-        rates = _RATE.findall(out)
-        topics[name] = TopicState(present=True, hz=float(rates[-1]) if rates else None)
-
-    health: dict[str, Optional[bool]] = {}
-    for name in HEALTH_TOPICS:
-        if name not in listed:
-            health[name] = None
-            continue
-        out = runner.run(f"timeout 3 ros2 topic echo --once {name} 2>/dev/null")
-        m = re.search(r"data:\s*(true|false)", out, re.I)
-        health[name] = (m.group(1).lower() == "true") if m else None
+    present = [t for t in ALL_TOPICS if t in listed]
+    present_health = [t for t in HEALTH_TOPICS if t in listed]
+    rates, flags = parse_probe(runner.run(probe_script(present, present_health, hz_window_s))) \
+        if present else ({}, {})
+    topics = {t: TopicState(present=t in listed, hz=rates.get(t)) for t in ALL_TOPICS}
+    health = {t: flags.get(t) for t in HEALTH_TOPICS}
 
     logs: list[str] = []
     if log_container or runner.container:

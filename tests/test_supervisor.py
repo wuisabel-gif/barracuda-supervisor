@@ -8,7 +8,8 @@ from supervisor import playbook, recovery
 from supervisor.cli import main
 from supervisor.llm import build_prompt, parse_json_object
 from supervisor.rules import triage
-from supervisor.snapshot import ALL_TOPICS, HEALTH_TOPICS, SENSOR_TOPICS, Snapshot, TopicState
+from supervisor.snapshot import (ALL_TOPICS, HEALTH_TOPICS, SENSOR_TOPICS, Snapshot, TopicState,
+                                 parse_probe, probe_script)
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 
@@ -131,6 +132,32 @@ class SnapshotIO(unittest.TestCase):
             self.assertEqual(main(["triage", str(path)]), 1)      # a finding -> exit 1
             path.write_text(snap().to_json())
             self.assertEqual(main(["triage", str(path)]), 0)
+
+
+class Probe(unittest.TestCase):
+    def test_script_probes_everything_concurrently_then_waits(self):
+        script = probe_script(["/a", "/b"], ["/h"], 3)
+        self.assertEqual(script.count("&\n"), 3)          # three background probes
+        self.assertIn("\nwait\n", script)
+        self.assertIn("ros2 topic hz --window 20 /b", script)
+        self.assertIn("ros2 topic echo --once /h", script)
+
+    def test_parse_handles_missing_values(self):
+        rates, flags = parse_probe("HZ /a 12.5\nHZ /b\nHEALTH /h false\nHEALTH /g\njunk line")
+        self.assertEqual(rates, {"/a": 12.5, "/b": None})
+        self.assertEqual(flags, {"/h": False, "/g": None})
+
+    @unittest.skipUnless(__import__('shutil').which('timeout'), 'needs GNU timeout (Linux)')
+    def test_script_runs_in_bash_with_a_fake_ros2(self):
+        import os, subprocess, tempfile
+        with tempfile.TemporaryDirectory() as d:
+            fake = pathlib.Path(d) / "ros2"
+            fake.write_text("#!/bin/bash\ncase \"$*\" in *hz*) echo 'average rate: 4.900';; *echo*) echo 'data: true';; esac\n")
+            fake.chmod(0o755)
+            env = dict(os.environ, PATH=f"{d}:{os.environ['PATH']}")
+            out = subprocess.run(["bash", "-c", probe_script(["/x"], ["/y"], 1)], env=env,
+                                 capture_output=True, text=True, timeout=20).stdout
+        self.assertEqual(parse_probe(out), ({"/x": 4.9}, {"/y": True}))
 
 
 class Llm(unittest.TestCase):
