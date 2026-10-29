@@ -148,3 +148,7 @@ wet test.
 - Source: barracuda-supervisor runs 06 and 07, big PC, 2026-10-29. Six attempts
   by a local 8B model with the frozen sample in its prompt did not notice; the
   deterministic rule did, in under 10 s.
+  Run 13: the rule applies to the IMU and DVL only. The ping1d legitimately
+  repeats one reading for tens of seconds over a flat floor, so a frozen depth
+  payload is not a fault signal; cross-check it against the DVL's vertical
+  velocity instead.

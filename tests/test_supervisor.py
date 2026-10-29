@@ -1,4 +1,5 @@
 """Offline tests: synthetic snapshots through the rules, playbook and recovery."""
+import base64
 import json
 import pathlib
 import tempfile
@@ -224,6 +225,21 @@ class Probe(unittest.TestCase):
         self.assertEqual((rates, flags), ({"/x": 4.9}, {"/y": True}))
 
 
+class Collect(unittest.TestCase):
+    def test_frozen_is_only_judged_on_noisy_sensors(self):
+        from supervisor.snapshot import collect
+        body = base64.b64encode(b"---".join([b"range: 1.676\n"] * 6)).decode()
+        outputs = iter(["/barracuda/ping1d/range\n/barracuda/dvl/odometry",
+                        f"SAMPLE /barracuda/ping1d/range {body}\nSAMPLE /barracuda/dvl/odometry {body}"])
+        class Stub:
+            container = None; last_error = ""
+            def run(self, cmd): return next(outputs)
+        snap = collect(Stub())
+        self.assertIsNone(snap.topics["/barracuda/ping1d/range"].frozen)   # altimeter legitimately repeats
+        self.assertEqual(snap.topics["/barracuda/ping1d/range"].sample, "range: 1.676")  # but the sample stays
+        self.assertTrue(snap.topics["/barracuda/dvl/odometry"].frozen)
+
+
 class Debounce(unittest.TestCase):
     def test_single_snapshot_blip_is_not_reported(self):
         c = ChangeConfirmer(2)
@@ -270,6 +286,8 @@ class Llm(unittest.TestCase):
         self.assertIsNone(bad["playbook_match"])
         self.assertEqual(bad["playbook_match_rejected"], "ESTIMATOR_SILENT")
         self.assertIsNone(validate_playbook_match({"playbook_match": None}, shown)["playbook_match"])
+        dropped = validate_playbook_match({"playbook_match": "DVL topic silent while the estimator still subscribes"}, shown)
+        self.assertEqual(dropped["playbook_match"], shown[0].title)   # suffix dropped by the model: still that entry
 
     def test_json_extraction_from_chatty_output(self):
         self.assertEqual(parse_json_object('Sure! {"diagnosis": "dvl"} hope that helps'),

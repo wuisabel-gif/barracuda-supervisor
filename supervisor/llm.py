@@ -106,8 +106,12 @@ def validate_playbook_match(answer: dict, entries: list[Entry]) -> dict:
     claimed = answer.get("playbook_match")
     if claimed is None:
         return answer
-    titles = {e.title for e in entries}
-    if claimed not in titles:
+    # Titles compare without the "(injected 09/24)" suffix: the model drops it (run 13).
+    key = lambda t: re.sub(r"\s*\(.*\)\s*$", "", t).strip().lower()
+    titles = {key(e.title): e.title for e in entries}
+    if key(claimed) in titles:
+        answer["playbook_match"] = titles[key(claimed)]   # canonical spelling
+    else:
         answer["playbook_match_rejected"] = claimed
         answer["playbook_match"] = None
     return answer

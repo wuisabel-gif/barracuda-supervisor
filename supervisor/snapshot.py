@@ -34,6 +34,11 @@ HEALTH_TOPICS = (
     "/barracuda/local_odometry_health",
 )
 CONTROL_TOPICS = ("/barracuda/target_pose", "/barracuda/wrench")
+# Only sensors whose live payload is noisy can be judged frozen. The ping1d holds one
+# reading for tens of seconds on the real 07/12 bag (longest run 1237 messages, 14 % of
+# all 5-message windows identical), so a frozen Range is indistinguishable from a
+# sub sitting still over the floor. ponytail: per-topic flag, not a per-sensor model.
+FROZEN_CHECK = ("/barracuda/vectornav/imu", "/barracuda/dvl/odometry")
 ALL_TOPICS = tuple(SENSOR_TOPICS) + ESTIMATOR_TOPICS + HEALTH_TOPICS + CONTROL_TOPICS
 
 
@@ -190,7 +195,8 @@ def collect(runner: Runner, hz_window_s: int = 3, log_lines: int = 40,
     for t in ALL_TOPICS:
         s = samples.get(t)
         topics[t] = TopicState(present=t in listed, hz=rates.get(t),
-                               sample=s.sample if s else "", frozen=s.frozen if s else None)
+                               sample=s.sample if s else "",
+                               frozen=s.frozen if s and t in FROZEN_CHECK else None)
     health = {t: flags.get(t) for t in HEALTH_TOPICS}
 
     logs: list[str] = []

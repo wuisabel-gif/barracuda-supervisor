@@ -125,7 +125,16 @@ that on a bench without the replay-loop defect and confirmed it (3 of 3 named,
 1 of 3 with the sensor-side action). Its log also showed keyword retrieval
 feeding the model irrelevant playbook entries on one shared word, so retrieval
 now needs two shared keywords and the model's `playbook_match` is validated
-against the entries it was shown. Details and the next runs in `runs/`.
+against the entries it was shown. Run 13 reran the whole family with both
+live: rules caught every fault in one snapshot; the model named the frozen
+sensor 9 of 9 times on single sensors and gave the sensor-side action 8 of 9
+(from 1 of 3), because the right playbook entry now reaches it first and it
+copies the entry's fix. The same run explained the depth false positive: the
+real altimeter holds one reading for up to 41 s over a flat floor (14 % of all
+5-message windows in the 07/12 bag are identical), so a frozen depth payload is
+indistinguishable from a stationary sub. Frozen is now judged only on the IMU
+and DVL; a stuck depth sounder is not detectable by payload on this vehicle.
+Details and the next runs in `runs/`.
 
 A bench note for anyone reproducing these: `ros2 bag play --loop
 --start-offset N` restarts each loop at offset 0, not N, so a bag with a quiet
