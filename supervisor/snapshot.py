@@ -74,6 +74,7 @@ class Runner:
     def __init__(self, container: Optional[str] = None, timeout_s: float = 15.0) -> None:
         self.container = container
         self.timeout_s = timeout_s
+        self.last_error = ""   # why the last probe produced nothing, if it failed
 
     def run(self, cmd: str) -> str:
         wrapped = (
@@ -83,10 +84,18 @@ class Runner:
         )
         argv = (["docker", "exec", self.container, "bash", "-lc", wrapped]
                 if self.container else ["bash", "-lc", wrapped])
+        self.last_error = ""
         try:
             done = subprocess.run(argv, capture_output=True, text=True, timeout=self.timeout_s)
-        except (subprocess.TimeoutExpired, FileNotFoundError):
+        except subprocess.TimeoutExpired:
+            self.last_error = f"timed out after {self.timeout_s:.0f}s: {cmd}"
             return ""
+        except FileNotFoundError as exc:
+            self.last_error = f"{exc.filename} not found"
+            return ""
+        if done.returncode != 0 and not done.stdout:
+            tail = done.stderr.strip().splitlines()
+            self.last_error = tail[-1] if tail else f"exit {done.returncode}: {cmd}"
         return done.stdout
 
 
@@ -97,6 +106,8 @@ def collect(runner: Runner, hz_window_s: int = 3, log_lines: int = 40,
             log_container: Optional[str] = None) -> Snapshot:
     """Take a snapshot. Every probe is read-only."""
     listed = set(runner.run("ros2 topic list 2>/dev/null").split())
+    # A probe that could not run is not an empty graph: say which.
+    note = f"probe failed: {runner.last_error}" if (not listed and runner.last_error) else ""
     topics: dict[str, TopicState] = {}
     for name in ALL_TOPICS:
         if name not in listed:
@@ -134,4 +145,5 @@ def collect(runner: Runner, hz_window_s: int = 3, log_lines: int = 40,
         health=health,
         logs=logs,
         disk_pct=round(100.0 * usage.used / usage.total, 1),
+        note=note,
     )

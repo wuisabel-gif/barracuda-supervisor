@@ -30,6 +30,16 @@ class Finding:
 def triage(snap: Snapshot) -> list[Finding]:
     findings: list[Finding] = []
 
+    if snap.note.startswith("probe failed"):
+        return [Finding(
+            "PROBE_FAILED", "critical",
+            "the supervisor could not run its probe, so it knows nothing about the robot",
+            [snap.note],
+            "fix the probe path first: is the container running (`docker ps -a`), is docker/ros2 "
+            "on PATH, does the container name match?",
+            ("container", "docker", "not running"),
+        )]
+
     if not snap.graph_visible:
         return [Finding(
             "LINK_DOWN", "critical",

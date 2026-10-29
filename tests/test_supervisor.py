@@ -65,6 +65,13 @@ class Rules(unittest.TestCase):
         self.assertEqual(kinds(f), ["ESTIMATOR_UNHEALTHY"])
         self.assertEqual(f[0].severity, "warning")
 
+    def test_probe_failure_is_not_a_link_diagnosis(self):
+        s = snap(graph=False)
+        s.note = "probe failed: Error response from daemon: container x is not running"
+        f = triage(s)
+        self.assertEqual(kinds(f), ["PROBE_FAILED"])
+        self.assertIn("not running", f[0].evidence[0])
+
     def test_disk_full(self):
         self.assertIn("DISK_FULL", kinds(triage(snap(disk=97.0))))
 
