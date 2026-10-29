@@ -40,8 +40,14 @@ def build_prompt(snap: Snapshot, findings: list[Finding], entries: list[Entry]) 
     body = [
         f"Snapshot {snap.time} on {snap.host}, graph_visible={snap.graph_visible}, disk {snap.disk_pct}%",
         "Topics:", topics, "Health flags:", health,
-        "Rule findings:", *[str(f) for f in findings],
     ]
+    sampled = [(t, s) for t, s in sorted(snap.topics.items()) if s.sample]
+    if sampled:
+        body.append("Sensor payload samples (first and last message seen over 2 s, header stamps removed; "
+                    "one body means first == last):")
+        for t, s in sampled:
+            body += [f"  {t}:", *["    " + l for l in s.sample.splitlines()]]
+    body += ["Rule findings:", *[str(f) for f in findings]]
     if entries:
         body += ["Playbook entries that may apply:", *[str(e) for e in entries]]
     if snap.logs:

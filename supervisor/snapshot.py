@@ -41,6 +41,8 @@ ALL_TOPICS = tuple(SENSOR_TOPICS) + ESTIMATOR_TOPICS + HEALTH_TOPICS + CONTROL_T
 class TopicState:
     present: bool            # listed by `ros2 topic list`
     hz: Optional[float]      # measured rate; None = present but no messages in the window
+    sample: str = ""         # first and last message body seen (stamps removed), sensor topics only
+    frozen: Optional[bool] = None   # first == last body over the window: publishing but not changing
 
 
 @dataclass
@@ -103,34 +105,58 @@ class Runner:
 _RATE = re.compile(r"average rate:\s*([0-9.]+)")
 
 
-def probe_script(present: list[str], health: list[str], hz_window_s: int) -> str:
+def probe_script(present: list[str], health: list[str], hz_window_s: int,
+                 sampled: list[str] = ()) -> str:
     """One shell script that measures every present topic at once and prints
-    `HZ <topic> <rate|none>` and `HEALTH <topic> <true|false|none>` lines.
+    `HZ <topic> <rate|none>`, `HEALTH <topic> <true|false|none>` and
+    `SAMPLE <topic> <base64 of the echoed messages, stamps removed>` lines.
     Serial probing cost ~37 s per snapshot on the first live run; this is ~hz_window_s."""
     lines = ["d=$(mktemp -d)"]
     for i, t in enumerate(present):
         lines.append(f"timeout {hz_window_s} ros2 topic hz --window 20 {t} > $d/hz{i} 2>/dev/null &")
     for i, t in enumerate(health):
         lines.append(f"timeout {hz_window_s} ros2 topic echo --once {t} > $d/h{i} 2>/dev/null &")
+    for i, t in enumerate(sampled):
+        lines.append(f"timeout 2 ros2 topic echo --no-arr {t} > $d/s{i} 2>/dev/null &")
     lines.append("wait")
     for i, t in enumerate(present):
         lines.append(f"echo HZ {t} $(grep -o 'average rate: [0-9.]*' $d/hz{i} | tail -1 | awk '{{print $3}}')")
     for i, t in enumerate(health):
         lines.append(f"echo HEALTH {t} $(grep -o -i 'data: *[a-z]*' $d/h{i} | head -1 | awk '{{print tolower($2)}}')")
+    for i, t in enumerate(sampled):
+        lines.append(f"echo SAMPLE {t} $(grep -v -E '^ *(sec|nanosec):' $d/s{i} | base64 -w0)")
     lines.append("rm -rf $d")
     return "\n".join(lines)
 
 
-def parse_probe(out: str) -> tuple[dict[str, Optional[float]], dict[str, Optional[bool]]]:
+def split_messages(echoed: str) -> list[str]:
+    """`ros2 topic echo` output into message bodies, stamps already removed."""
+    return [m.strip() for m in echoed.split("---") if m.strip()]
+
+
+def parse_probe(out: str) -> tuple[dict[str, Optional[float]], dict[str, Optional[bool]], dict[str, TopicState]]:
+    """Rates, health flags, and (sample, frozen) per sampled topic as partial TopicStates."""
+    import base64
     rates: dict[str, Optional[float]] = {}
     flags: dict[str, Optional[bool]] = {}
+    samples: dict[str, TopicState] = {}
     for line in out.splitlines():
         parts = line.split()
         if len(parts) >= 2 and parts[0] == "HZ":
             rates[parts[1]] = float(parts[2]) if len(parts) > 2 else None
         elif len(parts) >= 2 and parts[0] == "HEALTH":
             flags[parts[1]] = (parts[2] == "true") if len(parts) > 2 and parts[2] in ("true", "false") else None
-    return rates, flags
+        elif len(parts) >= 3 and parts[0] == "SAMPLE":
+            try:
+                msgs = split_messages(base64.b64decode(parts[2]).decode(errors="replace"))
+            except ValueError:
+                msgs = []
+            if msgs:
+                first, last = msgs[0], msgs[-1]
+                frozen = len(msgs) >= 3 and first == last
+                text = first if first == last else f"first:\n{first}\nlast:\n{last}"
+                samples[parts[1]] = TopicState(True, None, sample=text[:1500], frozen=frozen)
+    return rates, flags, samples
 
 
 def collect(runner: Runner, hz_window_s: int = 3, log_lines: int = 40,
@@ -141,9 +167,14 @@ def collect(runner: Runner, hz_window_s: int = 3, log_lines: int = 40,
     note = f"probe failed: {runner.last_error}" if (not listed and runner.last_error) else ""
     present = [t for t in ALL_TOPICS if t in listed]
     present_health = [t for t in HEALTH_TOPICS if t in listed]
-    rates, flags = parse_probe(runner.run(probe_script(present, present_health, hz_window_s))) \
-        if present else ({}, {})
-    topics = {t: TopicState(present=t in listed, hz=rates.get(t)) for t in ALL_TOPICS}
+    sampled = [t for t in SENSOR_TOPICS if t in listed]
+    rates, flags, samples = parse_probe(runner.run(probe_script(present, present_health, hz_window_s, sampled))) \
+        if present else ({}, {}, {})
+    topics = {}
+    for t in ALL_TOPICS:
+        s = samples.get(t)
+        topics[t] = TopicState(present=t in listed, hz=rates.get(t),
+                               sample=s.sample if s else "", frozen=s.frozen if s else None)
     health = {t: flags.get(t) for t in HEALTH_TOPICS}
 
     logs: list[str] = []

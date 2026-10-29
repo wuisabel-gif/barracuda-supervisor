@@ -136,16 +136,31 @@ class SnapshotIO(unittest.TestCase):
 
 class Probe(unittest.TestCase):
     def test_script_probes_everything_concurrently_then_waits(self):
-        script = probe_script(["/a", "/b"], ["/h"], 3)
-        self.assertEqual(script.count("&\n"), 3)          # three background probes
+        script = probe_script(["/a", "/b"], ["/h"], 3, sampled=["/a"])
+        self.assertEqual(script.count("&\n"), 4)          # four background probes
+        self.assertIn("ros2 topic echo --no-arr /a", script)
         self.assertIn("\nwait\n", script)
         self.assertIn("ros2 topic hz --window 20 /b", script)
         self.assertIn("ros2 topic echo --once /h", script)
 
     def test_parse_handles_missing_values(self):
-        rates, flags = parse_probe("HZ /a 12.5\nHZ /b\nHEALTH /h false\nHEALTH /g\njunk line")
+        rates, flags, samples = parse_probe("HZ /a 12.5\nHZ /b\nHEALTH /h false\nHEALTH /g\njunk line")
         self.assertEqual(rates, {"/a": 12.5, "/b": None})
         self.assertEqual(flags, {"/h": False, "/g": None})
+        self.assertEqual(samples, {})
+
+    def test_sample_detects_a_frozen_payload(self):
+        import base64
+        live = base64.b64encode(b"twist:\n  x: 0.1\n---\ntwist:\n  x: 0.2\n---\ntwist:\n  x: 0.3\n").decode()
+        frozen = base64.b64encode(b"twist:\n  x: 0.1\n---\ntwist:\n  x: 0.1\n---\ntwist:\n  x: 0.1\n").decode()
+        two = base64.b64encode(b"a: 1\n---\na: 1\n").decode()   # too few messages to call it frozen
+        _, _, samples = parse_probe(f"SAMPLE /live {live}\nSAMPLE /frozen {frozen}\nSAMPLE /two {two}\nSAMPLE /bad !!!")
+        self.assertFalse(samples["/live"].frozen)
+        self.assertIn("first:", samples["/live"].sample)
+        self.assertTrue(samples["/frozen"].frozen)
+        self.assertEqual(samples["/frozen"].sample, "twist:\n  x: 0.1")
+        self.assertFalse(samples["/two"].frozen)
+        self.assertNotIn("/bad", samples)
 
     @unittest.skipUnless(__import__('shutil').which('timeout'), 'needs GNU timeout (Linux)')
     def test_script_runs_in_bash_with_a_fake_ros2(self):
@@ -157,7 +172,8 @@ class Probe(unittest.TestCase):
             env = dict(os.environ, PATH=f"{d}:{os.environ['PATH']}")
             out = subprocess.run(["bash", "-c", probe_script(["/x"], ["/y"], 1)], env=env,
                                  capture_output=True, text=True, timeout=20).stdout
-        self.assertEqual(parse_probe(out), ({"/x": 4.9}, {"/y": True}))
+        rates, flags, _ = parse_probe(out)
+        self.assertEqual((rates, flags), ({"/x": 4.9}, {"/y": True}))
 
 
 class Debounce(unittest.TestCase):
