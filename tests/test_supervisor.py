@@ -240,7 +240,67 @@ class Collect(unittest.TestCase):
         self.assertTrue(snap.topics["/barracuda/dvl/odometry"].frozen)
 
 
+class DepthCrossCheck(unittest.TestCase):
+    ODOM = "pose:\n  pose:\n    position:\n      z: 0.0\ntwist:\n  twist:\n    linear:\n      x: {x}\n      y: 0.0\n      z: {vz}\n    angular:\n      z: 0.0\n"
+    RANGE = "range: {r}\nmin_range: 0.5\nmax_range: 30.0\n"
+
+    def probe(self, vz, r):
+        import base64
+        odom = base64.b64encode(b"---".join(self.ODOM.format(x=0.1 + i / 100, vz=vz).encode() for i in range(6))).decode()  # a live DVL varies
+        rng = base64.b64encode(b"---".join([self.RANGE.format(r=r).encode()] * 6)).decode()
+        outputs = iter(["\n".join(SENSOR_TOPICS),
+                        "HZ /barracuda/vectornav/imu 56.0\nHZ /barracuda/dvl/odometry 60.0\nHZ /barracuda/ping1d/range 30.0\n"
+                        f"SAMPLE /barracuda/dvl/odometry {odom}\nSAMPLE /barracuda/ping1d/range {rng}"])
+        class Stub:
+            container = None; last_error = ""
+            def run(self, cmd): return next(outputs)
+        from supervisor.snapshot import collect
+        return collect(Stub())
+
+    def test_frozen_depth_counts_when_the_dvl_says_we_moved(self):
+        snap = self.probe(vz=0.06, r=1.676)          # 0.06 m/s over the 2 s window = 0.12 m
+        self.assertAlmostEqual(snap.topics["/barracuda/dvl/odometry"].travel_z, 0.12)
+        self.assertTrue(snap.topics["/barracuda/ping1d/range"].frozen)
+        text = "\n".join(str(f) for f in triage(snap))
+        self.assertIn("SENSOR_FROZEN: depth", text)
+        self.assertIn("0.12 m of vertical travel", text)
+
+    def test_frozen_depth_is_unknown_when_the_sub_is_still(self):
+        snap = self.probe(vz=0.01, r=1.676)          # 2 cm: within DVL noise, altimeter may hold
+        self.assertIsNone(snap.topics["/barracuda/ping1d/range"].frozen)
+        self.assertNotIn("SENSOR_FROZEN", "\n".join(str(f) for f in triage(snap)))
+
+    def test_altimeter_pinned_at_min_range_is_saturation_not_frozen(self):
+        snap = self.probe(vz=0.2, r=0.5)             # hugging the floor while descending
+        self.assertIsNone(snap.topics["/barracuda/ping1d/range"].frozen)
+
+
+    def test_watch_latch_holds_frozen_depth_until_the_reading_changes(self):
+        from supervisor.snapshot import latch_frozen_depth
+        moving = self.probe(vz=0.06, r=1.676)
+        held = latch_frozen_depth(moving, None)          # cross-check fired: hold this reading
+        self.assertEqual(held, moving.topics["/barracuda/ping1d/range"].sample)
+        still = self.probe(vz=0.0, r=1.676)              # sub stopped; same reading
+        held = latch_frozen_depth(still, held)
+        self.assertTrue(still.topics["/barracuda/ping1d/range"].frozen)   # still judged stuck
+        self.assertIn("SENSOR_FROZEN: depth", "\n".join(str(f) for f in triage(still)))
+        self.assertIn("has not changed since the window that showed motion", "\n".join(str(f) for f in triage(still)))
+        moved = self.probe(vz=0.0, r=1.702)              # reading changed: altimeter is alive
+        self.assertIsNone(latch_frozen_depth(moved, held))
+        self.assertIsNone(moved.topics["/barracuda/ping1d/range"].frozen)
+        self.assertIsNone(latch_frozen_depth(self.probe(vz=0.0, r=1.676), None))  # never fired: no latch
+
+
 class Debounce(unittest.TestCase):
+    def test_watch_key_ignores_measured_numbers(self):
+        from supervisor.cli import finding_key
+        from supervisor.rules import Finding
+        a = Finding("SENSOR_FROZEN", "critical", "depth publishes at 30.0 Hz but its payload has not changed")
+        b = Finding("SENSOR_FROZEN", "critical", "depth publishes at 29.9 Hz but its payload has not changed")
+        c = Finding("SENSOR_FROZEN", "critical", "imu publishes at 30.0 Hz but its payload has not changed")
+        self.assertEqual(finding_key(a), finding_key(b))   # run 14b: jitter kept two snapshots from agreeing
+        self.assertNotEqual(finding_key(a), finding_key(c))
+
     def test_single_snapshot_blip_is_not_reported(self):
         c = ChangeConfirmer(2)
         self.assertEqual(c.offer(("HEALTHY",)), "change seen 1/2, waiting to confirm")

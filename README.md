@@ -132,9 +132,19 @@ sensor 9 of 9 times on single sensors and gave the sensor-side action 8 of 9
 copies the entry's fix. The same run explained the depth false positive: the
 real altimeter holds one reading for up to 41 s over a flat floor (14 % of all
 5-message windows in the 07/12 bag are identical), so a frozen depth payload is
-indistinguishable from a stationary sub. Frozen is now judged only on the IMU
-and DVL; a stuck depth sounder is not detectable by payload on this vehicle.
-Details and the next runs in `runs/`.
+indistinguishable from a stationary sub. Frozen is judged outright only on the
+IMU and DVL. Run 14 added the cross-check that makes a stuck altimeter
+detectable anyway: the DVL's vertical travel over the same 2 s window (its
+`twist.linear.z`, already in the snapshot). A frozen depth payload counts only
+when the DVL says the sub moved at least 5 cm vertically in that window, and
+readings pinned at the altimeter's min or max range never count. Offline that
+is 0 false fires on 439 windows of real data with 31 % of windows carrying
+enough motion to judge; on the bench it reported 30 s and 69 s after injection
+(the first window with a descent), held through the fault via a `watch` latch
+that keeps the judgement until the reading changes, and cleared 20 s after the
+real altimeter resumed. The honest limit stays: a sub holding depth gives the
+rule nothing to check against, and it says nothing rather than guess. Details
+and the next runs in `runs/`.
 
 A bench note for anyone reproducing these: `ros2 bag play --loop
 --start-offset N` restarts each loop at offset 0, not N, so a bag with a quiet

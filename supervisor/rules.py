@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from .snapshot import ESTIMATOR_TOPICS, HEALTH_TOPICS, SENSOR_TOPICS, Snapshot
+from .snapshot import DEPTH_TOPIC, DEPTH_TRAVEL_M, DVL_TOPIC, ESTIMATOR_TOPICS, HEALTH_TOPICS, SENSOR_TOPICS, Snapshot
 
 
 @dataclass
@@ -25,6 +25,14 @@ class Finding:
         if self.recommendation:
             lines.append(f"    next: {self.recommendation}")
         return "\n".join(lines)
+
+
+def _depth_travel_line(snap: Snapshot) -> str:
+    tz = snap.topics[DVL_TOPIC].travel_z
+    if tz is not None and abs(tz) >= DEPTH_TRAVEL_M:
+        return f"{DVL_TOPIC}: {abs(tz):.2f} m of vertical travel in the same window, so the altimeter reading should have moved"
+    # judged in an earlier window that had motion; held (watch latch) while the reading stays identical
+    return f"{DVL_TOPIC}: {abs(tz or 0):.2f} m of vertical travel now; the reading has not changed since the window that showed motion"
 
 
 def triage(snap: Snapshot) -> list[Finding]:
@@ -91,7 +99,8 @@ def triage(snap: Snapshot) -> list[Finding]:
             findings.append(Finding(
                 "SENSOR_FROZEN", "critical",
                 f"{role} publishes at {state.hz:.1f} Hz but its payload has not changed over the sample window",
-                [f"{t}: {state.hz:.1f} Hz, first == last message body (stamps aside)"],
+                [f"{t}: {state.hz:.1f} Hz, first == last message body (stamps aside)"]
+                + ([_depth_travel_line(snap)] if t == DEPTH_TOPIC else []),
                 f"treat {role} as dead even though the topic looks alive: a stuck sensor or a driver "
                 f"republishing its last reading; the estimator will trust stale values",
                 (role, "stale", "frozen", "stuck", "unchanged"),

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import os
 import sys
 import time
@@ -12,9 +13,15 @@ from . import playbook as pb
 from . import recovery
 from .llm import OpenAICompatible
 from .rules import triage
-from .snapshot import Runner, Snapshot, collect
+from .snapshot import Runner, Snapshot, collect, latch_frozen_depth
 
 DEFAULT_PLAYBOOK = Path(__file__).resolve().parents[1] / "playbook" / "failures.md"
+
+
+def finding_key(f) -> str:
+    """What `watch` compares between snapshots. Measured numbers in a summary ("30.0 Hz")
+    jitter from snapshot to snapshot and would stop two snapshots from ever agreeing."""
+    return f.kind + ":" + re.sub(r"\d+(\.\d+)?", "#", f.summary)
 
 
 class ChangeConfirmer:
@@ -112,9 +119,11 @@ def main(argv=None) -> int:
 
     if args.cmd == "watch":
         confirmer = ChangeConfirmer(args.confirm)
+        held = None
         while True:
             snap = collect(runner, hz_window_s=args.hz_window)
-            kinds = tuple(sorted(f.kind + ":" + f.summary for f in triage(snap)))
+            held = latch_frozen_depth(snap, held)
+            kinds = tuple(sorted(finding_key(f) for f in triage(snap)))
             verdict = confirmer.offer(kinds)
             if verdict == "report":
                 _report(snap, args)
@@ -122,7 +131,7 @@ def main(argv=None) -> int:
                     with open(args.log, "a") as fh:
                         fh.write(snap.to_json(indent=None) + "\n")
             else:
-                print(f"{snap.time} {verdict}", file=sys.stderr)
+                print(f"{snap.time} {verdict}: {' '.join(k.split(':')[0] for k in kinds) or 'HEALTHY'}", file=sys.stderr)
             time.sleep(args.interval)
 
     if args.cmd == "recover":

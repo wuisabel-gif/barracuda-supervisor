@@ -39,6 +39,14 @@ CONTROL_TOPICS = ("/barracuda/target_pose", "/barracuda/wrench")
 # all 5-message windows identical), so a frozen Range is indistinguishable from a
 # sub sitting still over the floor. ponytail: per-topic flag, not a per-sensor model.
 FROZEN_CHECK = ("/barracuda/vectornav/imu", "/barracuda/dvl/odometry")
+# Depth cross-check: a frozen altimeter IS judged when the DVL says the sub travelled
+# vertically in the same sample window. On the 07/12 bag, mean vz over 2 s against the
+# altimeter's own change: 0 false fires on healthy data at 3, 5 or 10 cm (439 windows),
+# 31 % of windows carry >= 5 cm of vertical motion. Readings pinned at min_range or
+# max_range (13 % of the bag, sub hugging the floor) are saturation, never "frozen".
+DEPTH_TOPIC, DVL_TOPIC = "/barracuda/ping1d/range", "/barracuda/dvl/odometry"
+DEPTH_TRAVEL_M = 0.05
+SAMPLE_S = 2
 ALL_TOPICS = tuple(SENSOR_TOPICS) + ESTIMATOR_TOPICS + HEALTH_TOPICS + CONTROL_TOPICS
 
 
@@ -48,6 +56,7 @@ class TopicState:
     hz: Optional[float]      # measured rate; None = present but no messages in the window
     sample: str = ""         # first and last message body seen (stamps removed), sensor topics only
     frozen: Optional[bool] = None   # first == last body over the window: publishing but not changing
+    travel_z: Optional[float] = None  # DVL only: metres of vertical travel over the sample window
 
 
 @dataclass
@@ -124,7 +133,7 @@ def probe_script(present: list[str], health: list[str], hz_window_s: int,
     for i, t in enumerate(health):
         lines.append(f"PYTHONUNBUFFERED=1 timeout {hz_window_s} ros2 topic echo --once {t} > $d/h{i} 2>/dev/null &")
     for i, t in enumerate(sampled):
-        lines.append(f"PYTHONUNBUFFERED=1 timeout 2 ros2 topic echo --no-arr {t} > $d/s{i} 2>/dev/null &")
+        lines.append(f"PYTHONUNBUFFERED=1 timeout {SAMPLE_S} ros2 topic echo --no-arr {t} > $d/s{i} 2>/dev/null &")
     lines.append("wait")
     for i, t in enumerate(present):
         lines.append(f"echo HZ {t} $(grep -o 'average rate: [0-9.]*' $d/hz{i} | tail -1 | awk '{{print $3}}')")
@@ -173,9 +182,40 @@ def parse_probe(out: str) -> tuple[dict[str, Optional[float]], dict[str, Optiona
                 # every complete message identical, not just the ends: a glitch that
                 # repeats one sample at both edges must not read as a dead sensor
                 frozen = len(complete) >= 5 and len(set(complete)) == 1   # sensor topics run >= 20 Hz
+                if _pinned_range(first):
+                    frozen = False   # altimeter saturated at min/max range: by design, not stuck
                 text = first if first == last else f"first:\n{first}\nlast:\n{last}"
-                samples[parts[1]] = TopicState(True, None, sample=text[:1500], frozen=frozen)
+                samples[parts[1]] = TopicState(True, None, sample=text[:1500], frozen=frozen,
+                                               travel_z=_vertical_travel(complete))
     return rates, flags, samples
+
+
+_VZ = re.compile(r"^twist:\n  twist:\n    linear:\n      x: \S+\n      y: \S+\n      z: (\S+)", re.M)
+_RANGE = re.compile(r"^(range|min_range|max_range): (\S+)", re.M)
+
+
+def _vertical_travel(msgs: list[str]) -> Optional[float]:
+    """Odometry only: mean twist.linear.z over the sample window, in metres travelled."""
+    vz = [float(m.group(1)) for msg in msgs for m in _VZ.finditer(msg)]
+    return sum(vz) / len(vz) * SAMPLE_S if vz else None
+
+
+def _pinned_range(msg: str) -> bool:
+    f = {m.group(1): m.group(2) for m in _RANGE.finditer(msg)}
+    return "range" in f and f["range"] in (f.get("min_range"), f.get("max_range"))
+
+
+def latch_frozen_depth(snap: "Snapshot", held: Optional[str]) -> Optional[str]:
+    """`watch` only: once the depth cross-check has fired, keep the altimeter judged frozen
+    until its reading changes. Without this the finding drops every time the sub stops
+    moving vertically (run 14: reported, then "cleared" 40 s later with the fault still in).
+    Returns the sample to hold; None when the reading moved or nothing is frozen."""
+    d = snap.topics.get(DEPTH_TOPIC)
+    if d is None or not d.present or not d.sample:
+        return None
+    if held is not None and d.sample == held and d.frozen is None:
+        d.frozen = True   # still the exact reading we already judged stuck
+    return d.sample if d.frozen else None
 
 
 def collect(runner: Runner, hz_window_s: int = 3, log_lines: int = 40,
@@ -196,7 +236,12 @@ def collect(runner: Runner, hz_window_s: int = 3, log_lines: int = 40,
         s = samples.get(t)
         topics[t] = TopicState(present=t in listed, hz=rates.get(t),
                                sample=s.sample if s else "",
-                               frozen=s.frozen if s and t in FROZEN_CHECK else None)
+                               frozen=s.frozen if s and t in FROZEN_CHECK else None,
+                               travel_z=s.travel_z if s else None)
+    # frozen depth counts only when the DVL says we moved: otherwise it may be a still sub
+    dvl, depth = samples.get(DVL_TOPIC), samples.get(DEPTH_TOPIC)
+    if depth and depth.frozen and dvl and dvl.travel_z is not None and abs(dvl.travel_z) >= DEPTH_TRAVEL_M:
+        topics[DEPTH_TOPIC].frozen = True
     health = {t: flags.get(t) for t in HEALTH_TOPICS}
 
     logs: list[str] = []

@@ -148,7 +148,11 @@ wet test.
 - Source: barracuda-supervisor runs 06 and 07, big PC, 2026-10-29. Six attempts
   by a local 8B model with the frozen sample in its prompt did not notice; the
   deterministic rule did, in under 10 s.
-  Run 13: the rule applies to the IMU and DVL only. The ping1d legitimately
-  repeats one reading for tens of seconds over a flat floor, so a frozen depth
-  payload is not a fault signal; cross-check it against the DVL's vertical
-  velocity instead.
+  Run 13: the rule applies outright to the IMU and DVL only. The ping1d
+  legitimately repeats one reading for tens of seconds over a flat floor, so a
+  frozen depth payload alone is not a fault signal. Run 14: depth is judged
+  frozen only when the DVL reports at least 5 cm of vertical travel in the same
+  window (0 false fires on the 07/12 bag), and `watch` holds that judgement
+  until the reading changes. Expect the report on the next descent, not while
+  holding depth. Both drivers also emit ~3 s of identical messages at startup;
+  the first snapshot after bring-up may read frozen once, the debounce clears it.
