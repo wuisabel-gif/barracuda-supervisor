@@ -23,8 +23,12 @@ SYSTEM = (
     "You see one snapshot of its ROS graph, rule-based findings, and playbook entries from past "
     "failures. The playbook entries were retrieved by keyword and are only candidates: reject any "
     "whose symptoms contradict the snapshot (a topic measured at a nonzero rate is NOT silent), and "
-    "set playbook_match to null when none fits. The topic rates and health flags are ground truth; "
-    "reason from them first. Decide what is most likely wrong and the single best next step. "
+    "set playbook_match to null when none fits. The topic rates, payload samples and health flags "
+    "are ground truth; reason from them first. A finding of SENSOR_FROZEN or SENSORS_FROZEN, or an "
+    "evidence line saying 'payload frozen', means that sensor has FAILED even though its topic "
+    "publishes at a normal rate: a rate alone never shows a sensor is fine. Findings are listed most "
+    "severe first; a critical finding outranks a warning. Decide what is most likely wrong and the "
+    "single best next step. "
     "Never propose publishing to actuator topics. Cite evidence by name. Answer with one JSON "
     'object: {"diagnosis": str, "confidence": "low|medium|high", "recommended_action": str, '
     '"confirm_by": str, "playbook_match": str|null}'
@@ -32,10 +36,14 @@ SYSTEM = (
 
 
 def build_prompt(snap: Snapshot, findings: list[Finding], entries: list[Entry]) -> str:
-    topics = "\n".join(
-        f"  {t}: {'absent' if not s.present else (f'{s.hz:.1f} Hz' if s.hz else 'present, no messages')}"
-        for t, s in sorted(snap.topics.items())
-    )
+    def describe(s):
+        if not s.present:
+            return "absent"
+        if not s.hz:
+            return "present, no messages"
+        return f"{s.hz:.1f} Hz" + (", payload frozen (sensor failed)" if s.frozen else "")
+
+    topics = "\n".join(f"  {t}: {describe(s)}" for t, s in sorted(snap.topics.items()))
     health = "\n".join(f"  {t}: {v}" for t, v in sorted(snap.health.items()))
     body = [
         f"Snapshot {snap.time} on {snap.host}, graph_visible={snap.graph_visible}, disk {snap.disk_pct}%",
@@ -47,7 +55,9 @@ def build_prompt(snap: Snapshot, findings: list[Finding], entries: list[Entry]) 
                     "one body means first == last):")
         for t, s in sampled:
             body += [f"  {t}:", *["    " + l for l in s.sample.splitlines()]]
-    body += ["Rule findings:", *[str(f) for f in findings]]
+    rank = {"critical": 0, "warning": 1, "info": 2}
+    ordered = sorted(findings, key=lambda f: rank.get(f.severity, 3))
+    body += ["Rule findings (most severe first):", *[str(f) for f in ordered]]
     if entries:
         body += ["Playbook entries that may apply:", *[str(e) for e in entries]]
     if snap.logs:

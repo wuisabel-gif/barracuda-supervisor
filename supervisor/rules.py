@@ -139,4 +139,6 @@ def _describe(snap: Snapshot, topic: str) -> str:
         return "absent"
     if not state.hz:
         return "present, no messages"
+    if state.frozen:
+        return f"{state.hz:.1f} Hz, payload frozen"
     return f"{state.hz:.1f} Hz"

@@ -244,6 +244,16 @@ class Llm(unittest.TestCase):
         self.assertIn("SENSOR_SILENT", text)
         self.assertIn("Playbook entries", text)
 
+    def test_prompt_orders_critical_first_and_marks_frozen_sensors(self):
+        s = snap(health={"/barracuda/estimator_health": False})
+        s.topics["/barracuda/ping1d/range"].frozen = True
+        s.topics["/barracuda/ping1d/range"].hz = 30.0
+        f = triage(s)   # warning is produced before the frozen critical? ordering must not matter
+        text = build_prompt(s, f, [])
+        self.assertLess(text.index("SENSOR_FROZEN"), text.index("ESTIMATOR_UNHEALTHY"))
+        self.assertIn("30.0 Hz, payload frozen", text)
+        self.assertNotIn("/barracuda/ping1d/range: 30.0 Hz\n", text)
+
     def test_json_extraction_from_chatty_output(self):
         self.assertEqual(parse_json_object('Sure! {"diagnosis": "dvl"} hope that helps'),
                          {"diagnosis": "dvl"})

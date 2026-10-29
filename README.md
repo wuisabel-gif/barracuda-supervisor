@@ -116,8 +116,17 @@ the DVL and IMU together: the rules now collapse that into one `SENSORS_FROZEN`
 finding pointing at a shared cause (power, bus, host), in about 7 s, and the
 model reasoned its way to the same shared cause on its own. One unexplained
 single-shot false positive on depth in that run led to a stricter detector
-(every message in the window identical, at least five of them). Details and
+(every message in the window identical, at least five of them). Run 11 repeated
+the frozen depth after four prompt changes (severity ordering, "frozen means
+failed", frozen marked in every evidence line and in the topic list): the model
+went from naming the frozen sensor 0 of 3 times to 3 of 3, though it still
+aims its action at the estimator rather than the sensor driver. Details and
 the next runs in `runs/`.
+
+A bench note for anyone reproducing these: `ros2 bag play --loop
+--start-offset N` restarts each loop at offset 0, not N, so a bag with a quiet
+lead-in goes silent for that long every loop. Use a shell loop that re-runs
+`ros2 bag play --start-offset N` instead.
 
 ## Quick start
 
