@@ -165,7 +165,9 @@ def parse_probe(out: str) -> tuple[dict[str, Optional[float]], dict[str, Optiona
             complete = msgs[:-1] if len(msgs) >= 2 else msgs
             if complete:
                 first, last = complete[0], complete[-1]
-                frozen = len(complete) >= 3 and first == last
+                # every complete message identical, not just the ends: a glitch that
+                # repeats one sample at both edges must not read as a dead sensor
+                frozen = len(complete) >= 5 and len(set(complete)) == 1   # sensor topics run >= 20 Hz
                 text = first if first == last else f"first:\n{first}\nlast:\n{last}"
                 samples[parts[1]] = TopicState(True, None, sample=text[:1500], frozen=frozen)
     return rates, flags, samples

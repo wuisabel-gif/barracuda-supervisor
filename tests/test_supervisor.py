@@ -82,6 +82,17 @@ class Rules(unittest.TestCase):
         self.assertIn("60.0 Hz", f[0].summary)
         self.assertIn("stale", f[0].keywords)
 
+    def test_two_frozen_sensors_are_one_finding_about_a_shared_cause(self):
+        s = snap()
+        for t in ("/barracuda/dvl/odometry", "/barracuda/vectornav/imu"):
+            s.topics[t].frozen = True
+            s.topics[t].hz = 60.0
+        f = triage(s)
+        self.assertEqual(kinds(f), ["SENSORS_FROZEN"])
+        self.assertIn("dvl", f[0].summary)
+        self.assertIn("imu", f[0].summary)
+        self.assertIn("power", f[0].recommendation)
+
     def test_frozen_flag_ignored_when_topic_not_live(self):
         s = snap(no_msgs=["/barracuda/dvl/odometry"])
         s.topics["/barracuda/dvl/odometry"].frozen = True   # cannot happen, but must not double-report
@@ -167,21 +178,27 @@ class Probe(unittest.TestCase):
         import base64
         # the final chunk is a message cut off by `timeout` and must be ignored
         live = base64.b64encode(b"twist:\n  x: 0.1\n---\ntwist:\n  x: 0.2\n---\ntwist:\n  x: 0.3\n---\ntwi").decode()
-        frozen = base64.b64encode(b"twist:\n  x: 0.1\n---\ntwist:\n  x: 0.1\n---\ntwist:\n  x: 0.1\n---\ntwist:\n  x: 0").decode()
+        frozen = base64.b64encode(b"---".join([b"twist:\n  x: 0.1\n"] * 5) + b"---\ntwist:\n  x: 0").decode()
         two = base64.b64encode(b"a: 1\n---\na: 1\n---\na:").decode()   # one truncated + two complete: too few
         _, _, samples = parse_probe(f"SAMPLE /live {live}\nSAMPLE /frozen {frozen}\nSAMPLE /two {two}\nSAMPLE /bad !!!")
         self.assertFalse(samples["/live"].frozen)
         self.assertIn("first:", samples["/live"].sample)
         self.assertTrue(samples["/frozen"].frozen)
         self.assertEqual(samples["/frozen"].sample, "twist:\n  x: 0.1")
-        self.assertFalse(samples["/two"].frozen)   # needs 3 complete identical messages
+        self.assertFalse(samples["/two"].frozen)   # needs 5 complete identical messages
         self.assertNotIn("/bad", samples)
+
+    def test_identical_ends_with_a_different_middle_is_not_frozen(self):
+        import base64
+        ends = base64.b64encode(b"a: 1\n---\na: 2\n---\na: 1\n---\na:").decode()
+        _, _, samples = parse_probe(f"SAMPLE /t {ends}")
+        self.assertFalse(samples["/t"].frozen)
 
     def test_dds_log_noise_is_not_message_data(self):
         import base64
         from supervisor.snapshot import split_messages
         noisy = ("\x1b[37;1m2026-10-29 06:45:59 \x1b[31;1m[RTPS_TRANSPORT_SHM Error] Failed init_port\n"
-                 "header:\n  frame_id: odom\n---\nheader:\n  frame_id: odom\n---\nheader:\n  frame_id: odom\n---\nhea")
+                 + "---\n".join(["header:\n  frame_id: odom\n"] * 5) + "---\nhea")
         self.assertEqual(split_messages(noisy)[0], "header:\n  frame_id: odom")
         _, _, samples = parse_probe("SAMPLE /t " + base64.b64encode(noisy.encode()).decode())
         self.assertTrue(samples["/t"].frozen)

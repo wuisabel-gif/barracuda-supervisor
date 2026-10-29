@@ -12,7 +12,7 @@ from .snapshot import ESTIMATOR_TOPICS, HEALTH_TOPICS, SENSOR_TOPICS, Snapshot
 
 @dataclass
 class Finding:
-    kind: str            # PROBE_FAILED, LINK_DOWN, SENSORS_OFF, SENSOR_SILENT, SENSOR_FROZEN, ESTIMATOR_SILENT, ESTIMATOR_UNHEALTHY, DISK_FULL, HEALTHY
+    kind: str            # PROBE_FAILED, LINK_DOWN, SENSORS_OFF, SENSOR_SILENT, SENSOR_FROZEN, SENSORS_FROZEN, ESTIMATOR_SILENT, ESTIMATOR_UNHEALTHY, DISK_FULL, HEALTHY
     severity: str        # critical | warning | info
     summary: str
     evidence: list[str] = field(default_factory=list)
@@ -73,9 +73,20 @@ def triage(snap: Snapshot) -> list[Finding]:
                 (role, "silent", "driver"),
             ))
 
-    for t in live_sensors:
-        state = snap.topics[t]
-        if state.frozen:
+    frozen = [t for t in live_sensors if snap.topics[t].frozen]
+    if len(frozen) >= 2:
+        roles = ", ".join(SENSOR_TOPICS[t] for t in frozen)
+        findings.append(Finding(
+            "SENSORS_FROZEN", "critical",
+            f"{roles} are all publishing but none of their payloads change",
+            [f"{t}: {snap.topics[t].hz:.1f} Hz, first == last message body (stamps aside)" for t in frozen],
+            "two or more sensors frozen in the same window is one cause, not several: suspect "
+            "shared power, the sensor bus or the host they run on before any single driver",
+            ("stale", "frozen", "power", "bring-up", "bus"),
+        ))
+    else:
+        for t in frozen:
+            state = snap.topics[t]
             role = SENSOR_TOPICS[t]
             findings.append(Finding(
                 "SENSOR_FROZEN", "critical",

@@ -111,8 +111,13 @@ sounder with a clean baseline: `SENSOR_FROZEN` in about 7 s each, no false
 reports, three message types through the same detector. The model was less
 steady: with the finding in its prompt it explained the DVL and IMU faults
 correctly but, on depth, ignored or denied the finding in three of three
-attempts. As an explainer it is 2 for 5 on this fault family. Details and the
-next runs in `runs/`.
+attempts. As an explainer it is 2 for 5 on single frozen sensors. Run 10 froze
+the DVL and IMU together: the rules now collapse that into one `SENSORS_FROZEN`
+finding pointing at a shared cause (power, bus, host), in about 7 s, and the
+model reasoned its way to the same shared cause on its own. One unexplained
+single-shot false positive on depth in that run led to a stricter detector
+(every message in the window identical, at least five of them). Details and
+the next runs in `runs/`.
 
 ## Quick start
 
