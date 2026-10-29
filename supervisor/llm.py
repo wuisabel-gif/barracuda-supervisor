@@ -20,8 +20,11 @@ from .snapshot import Snapshot
 
 SYSTEM = (
     "You are the on-site diagnostician for an autonomous underwater robot during a pool test. "
-    "You see one snapshot of its ROS graph, rule-based findings, and matching entries from a "
-    "playbook of past failures. Decide what is most likely wrong and the single best next step. "
+    "You see one snapshot of its ROS graph, rule-based findings, and playbook entries from past "
+    "failures. The playbook entries were retrieved by keyword and are only candidates: reject any "
+    "whose symptoms contradict the snapshot (a topic measured at a nonzero rate is NOT silent), and "
+    "set playbook_match to null when none fits. The topic rates and health flags are ground truth; "
+    "reason from them first. Decide what is most likely wrong and the single best next step. "
     "Never propose publishing to actuator topics. Cite evidence by name. Answer with one JSON "
     'object: {"diagnosis": str, "confidence": "low|medium|high", "recommended_action": str, '
     '"confirm_by": str, "playbook_match": str|null}'

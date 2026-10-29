@@ -55,8 +55,11 @@ def _report(snap: Snapshot, args) -> list:
     if args.llm_url:
         model = OpenAICompatible(args.llm_url, args.llm_model, os.environ.get(args.api_key_env))
         matched = [e for f in findings for e in pb.match(f, entries)]
-        print("-- model --")
-        print(json.dumps(model.diagnose(snap, findings, matched), indent=2))
+        t0 = time.monotonic()
+        answer = model.diagnose(snap, findings, matched)
+        print(f"-- model {args.llm_model}, {time.monotonic() - t0:.1f} s --")
+        print(json.dumps(answer, indent=2))
+    sys.stdout.flush()   # watch runs for hours under nohup; a lost buffer is a lost run record
     return findings
 
 

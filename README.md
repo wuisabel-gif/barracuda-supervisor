@@ -87,6 +87,18 @@ DVL publisher paused while the IMU kept running (`runs/`):
 Each time the rules named the right sensor, the live sensor it was distinguished
 from, and the matching playbook entry first. No model was involved.
 
+Runs 04 and 05 added a local model (`qwen3-vl:8b-instruct` via Ollama, running on
+CPU because the GPU was full) on top of each confirmed change:
+
+| run | model result |
+| --- | --- |
+| 04 | At baseline it repeated the keyword-retrieved playbook entry ("DVL silent") while the DVL was measured at 59 Hz. Retrieval, not evidence, drove the answer. |
+| 05 | With the prompt told to reject candidates the snapshot contradicts: correct diagnosis of the injected fault on every field ("DVL driver hung or dead (SIGSTOP)", `kill -CONT`, confirm by the topic resuming), 53 s after the rules had already named the sensor. |
+
+Conclusion so far: on a fault the rules name, the model adds the explanation
+and the fix text, not detection. Its case has to be made on faults the rules do
+not name. Details and the next runs in `runs/`.
+
 ## Quick start
 
 ```bash
