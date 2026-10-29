@@ -73,6 +73,20 @@ class Rules(unittest.TestCase):
         self.assertEqual(kinds(f), ["PROBE_FAILED"])
         self.assertIn("not running", f[0].evidence[0])
 
+    def test_frozen_sensor_is_a_fault_even_at_full_rate(self):
+        s = snap()
+        s.topics["/barracuda/dvl/odometry"].frozen = True
+        s.topics["/barracuda/dvl/odometry"].hz = 60.0
+        f = triage(s)
+        self.assertEqual(kinds(f), ["SENSOR_FROZEN"])
+        self.assertIn("60.0 Hz", f[0].summary)
+        self.assertIn("stale", f[0].keywords)
+
+    def test_frozen_flag_ignored_when_topic_not_live(self):
+        s = snap(no_msgs=["/barracuda/dvl/odometry"])
+        s.topics["/barracuda/dvl/odometry"].frozen = True   # cannot happen, but must not double-report
+        self.assertEqual(kinds(triage(s)), ["SENSOR_SILENT"])
+
     def test_disk_full(self):
         self.assertIn("DISK_FULL", kinds(triage(snap(disk=97.0))))
 
@@ -151,18 +165,28 @@ class Probe(unittest.TestCase):
 
     def test_sample_detects_a_frozen_payload(self):
         import base64
-        live = base64.b64encode(b"twist:\n  x: 0.1\n---\ntwist:\n  x: 0.2\n---\ntwist:\n  x: 0.3\n").decode()
-        frozen = base64.b64encode(b"twist:\n  x: 0.1\n---\ntwist:\n  x: 0.1\n---\ntwist:\n  x: 0.1\n").decode()
-        two = base64.b64encode(b"a: 1\n---\na: 1\n").decode()   # too few messages to call it frozen
+        # the final chunk is a message cut off by `timeout` and must be ignored
+        live = base64.b64encode(b"twist:\n  x: 0.1\n---\ntwist:\n  x: 0.2\n---\ntwist:\n  x: 0.3\n---\ntwi").decode()
+        frozen = base64.b64encode(b"twist:\n  x: 0.1\n---\ntwist:\n  x: 0.1\n---\ntwist:\n  x: 0.1\n---\ntwist:\n  x: 0").decode()
+        two = base64.b64encode(b"a: 1\n---\na: 1\n---\na:").decode()   # one truncated + two complete: too few
         _, _, samples = parse_probe(f"SAMPLE /live {live}\nSAMPLE /frozen {frozen}\nSAMPLE /two {two}\nSAMPLE /bad !!!")
         self.assertFalse(samples["/live"].frozen)
         self.assertIn("first:", samples["/live"].sample)
         self.assertTrue(samples["/frozen"].frozen)
         self.assertEqual(samples["/frozen"].sample, "twist:\n  x: 0.1")
-        self.assertFalse(samples["/two"].frozen)
+        self.assertFalse(samples["/two"].frozen)   # needs 3 complete identical messages
         self.assertNotIn("/bad", samples)
 
-    @unittest.skipUnless(__import__('shutil').which('timeout'), 'needs GNU timeout (Linux)')
+    def test_dds_log_noise_is_not_message_data(self):
+        import base64
+        from supervisor.snapshot import split_messages
+        noisy = ("\x1b[37;1m2026-10-29 06:45:59 \x1b[31;1m[RTPS_TRANSPORT_SHM Error] Failed init_port\n"
+                 "header:\n  frame_id: odom\n---\nheader:\n  frame_id: odom\n---\nheader:\n  frame_id: odom\n---\nhea")
+        self.assertEqual(split_messages(noisy)[0], "header:\n  frame_id: odom")
+        _, _, samples = parse_probe("SAMPLE /t " + base64.b64encode(noisy.encode()).decode())
+        self.assertTrue(samples["/t"].frozen)
+
+    @unittest.skipUnless(__import__('sys').platform.startswith('linux'), 'exercises GNU timeout + bash job control; Linux only')
     def test_script_runs_in_bash_with_a_fake_ros2(self):
         import os, subprocess, tempfile
         with tempfile.TemporaryDirectory() as d:

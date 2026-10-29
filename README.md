@@ -63,9 +63,9 @@ Pure Python, standard library only, no ROS install needed on the laptop
 
 | Piece | Module | Status |
 | --- | --- | --- |
-| Snapshot of topic rates, health flags, logs, disk | `supervisor/snapshot.py` | works, read-only |
-| Deterministic triage: link down, sensors off, one sensor silent, estimator silent, health false, disk full | `supervisor/rules.py` | works, tested |
-| Playbook of real failures, matched by symptoms | `playbook/failures.md`, `supervisor/playbook.py` | 14 entries from the 2026 season |
+| Snapshot of topic rates, payload samples (frozen detection), health flags, logs, disk | `supervisor/snapshot.py` | works, read-only, one parallel probe call |
+| Deterministic triage: probe failed, link down, sensors off, one sensor silent, sensor frozen at full rate, estimator silent, health false, disk full | `supervisor/rules.py` | works, tested |
+| Playbook of real failures, matched by symptoms | `playbook/failures.md`, `supervisor/playbook.py` | 16 entries from the 2026 season |
 | Optional model backend (OpenAI-compatible: Ollama or hosted) | `supervisor/llm.py` | works, off by default |
 | Recovery whitelist, dry-run by default, typed yes to execute | `supervisor/recovery.py` | 3 actions, no actuator paths |
 | Rules for a coding agent operating this | `AGENTS.md` | ported from the first live run |
@@ -96,8 +96,17 @@ CPU because the GPU was full) on top of each confirmed change:
 | 05 | With the prompt told to reject candidates the snapshot contradicts: correct diagnosis of the injected fault on every field ("DVL driver hung or dead (SIGSTOP)", `kill -CONT`, confirm by the topic resuming), 53 s after the rules had already named the sensor. |
 
 Conclusion so far: on a fault the rules name, the model adds the explanation
-and the fix text, not detection. Its case has to be made on faults the rules do
-not name. Details and the next runs in `runs/`.
+and the fix text, not detection.
+
+Runs 06 and 07 tried the fault the rules could not name: a DVL republishing one
+frozen message at its full 60 Hz. The snapshot gained a payload sample per
+sensor (2 s of `echo`, stamps stripped, `frozen` when the first and last
+complete message match). With the rules deliberately blind, the model was
+shown the frozen sample six times and never mentioned it; it anchored on the
+louder estimator finding each time. A deterministic `SENSOR_FROZEN` rule then
+caught it in about 8 s, and the model, once pointed at it, explained it
+correctly. For quiet faults the rule layer is the detector; the model is the
+explainer. Details and the next runs in `runs/`.
 
 ## Quick start
 

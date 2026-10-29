@@ -111,13 +111,15 @@ def probe_script(present: list[str], health: list[str], hz_window_s: int,
     `HZ <topic> <rate|none>`, `HEALTH <topic> <true|false|none>` and
     `SAMPLE <topic> <base64 of the echoed messages, stamps removed>` lines.
     Serial probing cost ~37 s per snapshot on the first live run; this is ~hz_window_s."""
+    # PYTHONUNBUFFERED: the ros2 CLI is Python; killed by `timeout` with a full stdout
+    # buffer it writes nothing, which read as "no messages" and "no sample".
     lines = ["d=$(mktemp -d)"]
     for i, t in enumerate(present):
-        lines.append(f"timeout {hz_window_s} ros2 topic hz --window 20 {t} > $d/hz{i} 2>/dev/null &")
+        lines.append(f"PYTHONUNBUFFERED=1 timeout {hz_window_s} ros2 topic hz --window 20 {t} > $d/hz{i} 2>/dev/null &")
     for i, t in enumerate(health):
-        lines.append(f"timeout {hz_window_s} ros2 topic echo --once {t} > $d/h{i} 2>/dev/null &")
+        lines.append(f"PYTHONUNBUFFERED=1 timeout {hz_window_s} ros2 topic echo --once {t} > $d/h{i} 2>/dev/null &")
     for i, t in enumerate(sampled):
-        lines.append(f"timeout 2 ros2 topic echo --no-arr {t} > $d/s{i} 2>/dev/null &")
+        lines.append(f"PYTHONUNBUFFERED=1 timeout 2 ros2 topic echo --no-arr {t} > $d/s{i} 2>/dev/null &")
     lines.append("wait")
     for i, t in enumerate(present):
         lines.append(f"echo HZ {t} $(grep -o 'average rate: [0-9.]*' $d/hz{i} | tail -1 | awk '{{print $3}}')")
@@ -129,9 +131,16 @@ def probe_script(present: list[str], health: list[str], hz_window_s: int,
     return "\n".join(lines)
 
 
+_NOISE = re.compile(r"\x1b\[|RTPS_|\[(Error|Warning)\]|^\[(INFO|WARN|ERROR)\]", re.M)
+
+
 def split_messages(echoed: str) -> list[str]:
-    """`ros2 topic echo` output into message bodies, stamps already removed."""
-    return [m.strip() for m in echoed.split("---") if m.strip()]
+    """`ros2 topic echo` output into message bodies, stamps already removed.
+
+    Fast DDS writes its own coloured log lines (SHM port lock failures when many
+    CLI processes start at once) into the same stream; they are not message data."""
+    clean = "\n".join(l for l in echoed.splitlines() if not _NOISE.search(l))
+    return [m.strip() for m in clean.split("---") if m.strip()]
 
 
 def parse_probe(out: str) -> tuple[dict[str, Optional[float]], dict[str, Optional[bool]], dict[str, TopicState]]:
@@ -151,9 +160,12 @@ def parse_probe(out: str) -> tuple[dict[str, Optional[float]], dict[str, Optiona
                 msgs = split_messages(base64.b64decode(parts[2]).decode(errors="replace"))
             except ValueError:
                 msgs = []
-            if msgs:
-                first, last = msgs[0], msgs[-1]
-                frozen = len(msgs) >= 3 and first == last
+            # The echo is killed by `timeout` mid-print, so the final chunk is usually a
+            # truncated message: compare against the last COMPLETE one.
+            complete = msgs[:-1] if len(msgs) >= 2 else msgs
+            if complete:
+                first, last = complete[0], complete[-1]
+                frozen = len(complete) >= 3 and first == last
                 text = first if first == last else f"first:\n{first}\nlast:\n{last}"
                 samples[parts[1]] = TopicState(True, None, sample=text[:1500], frozen=frozen)
     return rates, flags, samples
@@ -162,7 +174,9 @@ def parse_probe(out: str) -> tuple[dict[str, Optional[float]], dict[str, Optiona
 def collect(runner: Runner, hz_window_s: int = 3, log_lines: int = 40,
             log_container: Optional[str] = None) -> Snapshot:
     """Take a snapshot. Every probe is read-only."""
-    listed = set(runner.run("ros2 topic list 2>/dev/null").split())
+    # --no-daemon: the ros2 daemon can wedge (XML-RPC "!rclpy.ok()") and then every
+    # daemon-backed command returns nothing, which would read as an empty graph.
+    listed = set(runner.run("ros2 topic list --no-daemon --spin-time 2 2>/dev/null").split())
     # A probe that could not run is not an empty graph: say which.
     note = f"probe failed: {runner.last_error}" if (not listed and runner.last_error) else ""
     present = [t for t in ALL_TOPICS if t in listed]

@@ -12,7 +12,7 @@ from .snapshot import ESTIMATOR_TOPICS, HEALTH_TOPICS, SENSOR_TOPICS, Snapshot
 
 @dataclass
 class Finding:
-    kind: str            # LINK_DOWN, SENSORS_OFF, SENSOR_SILENT, ESTIMATOR_SILENT, ESTIMATOR_UNHEALTHY, DISK_FULL, HEALTHY
+    kind: str            # PROBE_FAILED, LINK_DOWN, SENSORS_OFF, SENSOR_SILENT, SENSOR_FROZEN, ESTIMATOR_SILENT, ESTIMATOR_UNHEALTHY, DISK_FULL, HEALTHY
     severity: str        # critical | warning | info
     summary: str
     evidence: list[str] = field(default_factory=list)
@@ -71,6 +71,19 @@ def triage(snap: Snapshot) -> list[Finding]:
                 f"check the {role} driver process (hung shows as STAT T in ps) and its link; "
                 f"the estimator will dead-reckon until it is back",
                 (role, "silent", "driver"),
+            ))
+
+    for t in live_sensors:
+        state = snap.topics[t]
+        if state.frozen:
+            role = SENSOR_TOPICS[t]
+            findings.append(Finding(
+                "SENSOR_FROZEN", "critical",
+                f"{role} publishes at {state.hz:.1f} Hz but its payload has not changed over the sample window",
+                [f"{t}: {state.hz:.1f} Hz, first == last message body (stamps aside)"],
+                f"treat {role} as dead even though the topic looks alive: a stuck sensor or a driver "
+                f"republishing its last reading; the estimator will trust stale values",
+                (role, "stale", "frozen", "stuck", "unchanged"),
             ))
 
     estimator_live = [t for t in ESTIMATOR_TOPICS if snap.live(t)]

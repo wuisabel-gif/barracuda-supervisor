@@ -118,3 +118,33 @@ wet test.
   a slalom yaw-search. Do not read "mission complete" as a slalom attempt.
 - Tell it apart from a paused sim: check `/clock` first. Paused sim: 0 Hz.
   Hold: 60 Hz with wrench 0 and target == estimate.
+
+## ros2 CLI returns nothing: daemon wedged (`!rclpy.ok()`), 10/29
+- Symptoms: `ros2 topic list` prints nothing and exits 1 (or 141), stderr shows
+  `xmlrpc.client.Fault ... RuntimeError: !rclpy.ok()`; `ros2 topic hz` and
+  `ros2 topic echo` on known topics still work; publishers are fine.
+- Cause: the `ros2 daemon` that `topic list` / `node list` / `topic info`
+  consult holds an rclpy context that has been shut down; every daemon-backed
+  query fails. Seen after many short-lived `ros2 topic hz` processes were killed
+  by `timeout` in quick succession.
+- Fix: `ros2 daemon stop; ros2 daemon start`, or bypass it with
+  `ros2 topic list --no-daemon --spin-time 2` (the supervisor does this). Do
+  not read an empty `topic list` as a dead stack until a `--no-daemon` list
+  also comes back empty.
+- Source: barracuda-supervisor run 06 setup, big PC, 2026-10-29.
+
+## Sensor topic alive at full rate but every value frozen (injected 10/29)
+- Symptoms: `ros2 topic hz` on the sensor looks normal; `ros2 topic echo` shows
+  the same body message after message (only the header stamp moves). The
+  estimator keeps consuming it and its estimate stops reacting to motion.
+  Rate-based checks say healthy. The supervisor reports `SENSOR_FROZEN`.
+- Cause (demo): a publisher republishing one captured DVL odometry message at
+  60 Hz while the real source was paused. On the vehicle the equivalent is a
+  driver that keeps publishing its last reading after the device stopped
+  answering, or a sensor stuck on a cached value.
+- Fix: treat the sensor as dead even though the topic is alive; restart the
+  driver (approved-action list) and confirm the payload changes again. Never
+  judge a sensor by rate alone.
+- Source: barracuda-supervisor runs 06 and 07, big PC, 2026-10-29. Six attempts
+  by a local 8B model with the frozen sample in its prompt did not notice; the
+  deterministic rule did, in under 10 s.
