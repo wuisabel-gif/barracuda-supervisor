@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "barracuda-supervisor"
+version = "0.1.0"
+description = "An AI debugging agent in the wet-test loop for the Barracuda AUV: snapshot, triage, playbook, whitelisted recovery"
+readme = "README.md"
+requires-python = ">=3.10"
+license = {text = "MIT"}
+authors = [{name = "Isabel Wu"}]
+dependencies = []
+
+[project.scripts]
+barracuda-supervisor = "supervisor.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["supervisor*"]
