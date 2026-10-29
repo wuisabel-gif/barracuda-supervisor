@@ -106,7 +106,9 @@ shown the frozen sample six times and never mentioned it; it anchored on the
 louder estimator finding each time. A deterministic `SENSOR_FROZEN` rule then
 caught it in about 8 s, and the model, once pointed at it, explained it
 correctly. For quiet faults the rule layer is the detector; the model is the
-explainer. Details and the next runs in `runs/`.
+explainer. Run 08 repeated the frozen fault on the IMU with a clean baseline:
+`SENSOR_FROZEN` in about 7 s, no false reports, same message-type-agnostic
+detector. Details and the next runs in `runs/`.
 
 ## Quick start
 
