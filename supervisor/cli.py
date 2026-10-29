@@ -17,6 +17,31 @@ from .snapshot import Runner, Snapshot, collect
 DEFAULT_PLAYBOOK = Path(__file__).resolve().parents[1] / "playbook" / "failures.md"
 
 
+class ChangeConfirmer:
+    """Report a new finding set only after `confirm` consecutive snapshots agree.
+
+    One snapshot of "no messages" is usually the probe missing a publisher
+    during discovery (run 02 flapped SENSORS_OFF three times on a live IMU);
+    two in a row is a fault.
+    """
+
+    def __init__(self, confirm: int = 2) -> None:
+        self.confirm = max(1, confirm)
+        self.reported = None
+        self.pending, self.seen = None, 0
+
+    def offer(self, kinds) -> str:
+        if kinds == self.reported:
+            self.pending, self.seen = None, 0
+            return "unchanged"
+        self.seen = self.seen + 1 if kinds == self.pending else 1
+        self.pending = kinds
+        if self.seen >= self.confirm:
+            self.reported, self.pending, self.seen = kinds, None, 0
+            return "report"
+        return f"change seen {self.seen}/{self.confirm}, waiting to confirm"
+
+
 def _report(snap: Snapshot, args) -> list:
     findings = triage(snap)
     entries = pb.load(args.playbook) if Path(args.playbook).exists() else []
@@ -42,6 +67,8 @@ def main(argv=None) -> int:
     p.add_argument("--llm-url", help="OpenAI-compatible base URL, e.g. http://localhost:11434/v1")
     p.add_argument("--llm-model", default="qwen3:8b-instruct")
     p.add_argument("--api-key-env", default="SUPERVISOR_API_KEY")
+    p.add_argument("--hz-window", type=int, default=4,
+                   help="seconds each rate probe listens; 3 occasionally missed a live 60 Hz publisher")
     sub = p.add_subparsers(dest="cmd", required=True)
 
     s = sub.add_parser("snapshot", help="take one snapshot and print it as JSON")
@@ -51,7 +78,10 @@ def main(argv=None) -> int:
     t.add_argument("snapshot", nargs="?", help="snapshot JSON file; omit to take a live one")
 
     w = sub.add_parser("watch", help="re-snapshot every N seconds, print when findings change")
-    w.add_argument("--interval", type=float, default=10.0)
+    w.add_argument("--interval", type=float, default=5.0)
+    w.add_argument("--confirm", type=int, default=2,
+                   help="report a change only after it is seen in this many consecutive snapshots "
+                        "(a single-snapshot blip is usually a probe miss, not a fault)")
     w.add_argument("--log", help="append each report here")
 
     r = sub.add_parser("recover", help="show (or with --execute, run) a whitelisted action")
@@ -63,7 +93,7 @@ def main(argv=None) -> int:
     runner = Runner(args.container)
 
     if args.cmd == "snapshot":
-        text = collect(runner).to_json()
+        text = collect(runner, hz_window_s=args.hz_window).to_json()
         if args.out:
             Path(args.out).write_text(text)
             print(f"wrote {args.out}")
@@ -72,23 +102,24 @@ def main(argv=None) -> int:
         return 0
 
     if args.cmd == "triage":
-        snap = Snapshot.from_json(Path(args.snapshot).read_text()) if args.snapshot else collect(runner)
+        snap = (Snapshot.from_json(Path(args.snapshot).read_text()) if args.snapshot
+                else collect(runner, hz_window_s=args.hz_window))
         findings = _report(snap, args)
         return 0 if all(f.kind == "HEALTHY" for f in findings) else 1
 
     if args.cmd == "watch":
-        last = None
+        confirmer = ChangeConfirmer(args.confirm)
         while True:
-            snap = collect(runner)
+            snap = collect(runner, hz_window_s=args.hz_window)
             kinds = tuple(sorted(f.kind + ":" + f.summary for f in triage(snap)))
-            if kinds != last:
+            verdict = confirmer.offer(kinds)
+            if verdict == "report":
                 _report(snap, args)
                 if args.log:
                     with open(args.log, "a") as fh:
-                        fh.write(snap.to_json() + "\n")
-                last = kinds
+                        fh.write(snap.to_json(indent=None) + "\n")
             else:
-                print(f"{snap.time} unchanged", file=sys.stderr)
+                print(f"{snap.time} {verdict}", file=sys.stderr)
             time.sleep(args.interval)
 
     if args.cmd == "recover":

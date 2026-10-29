@@ -54,8 +54,9 @@ class Snapshot:
     disk_pct: Optional[float] = None
     note: str = ""
 
-    def to_json(self) -> str:
-        return json.dumps(dataclasses.asdict(self), indent=2, sort_keys=True)
+    def to_json(self, indent: Optional[int] = 2) -> str:
+        """indent=None gives one line, for JSON Lines logs."""
+        return json.dumps(dataclasses.asdict(self), indent=indent, sort_keys=True)
 
     @classmethod
     def from_json(cls, text: str) -> "Snapshot":

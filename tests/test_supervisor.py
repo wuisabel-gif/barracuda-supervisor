@@ -5,7 +5,7 @@ import tempfile
 import unittest
 
 from supervisor import playbook, recovery
-from supervisor.cli import main
+from supervisor.cli import ChangeConfirmer, main
 from supervisor.llm import build_prompt, parse_json_object
 from supervisor.rules import triage
 from supervisor.snapshot import (ALL_TOPICS, HEALTH_TOPICS, SENSOR_TOPICS, Snapshot, TopicState,
@@ -158,6 +158,24 @@ class Probe(unittest.TestCase):
             out = subprocess.run(["bash", "-c", probe_script(["/x"], ["/y"], 1)], env=env,
                                  capture_output=True, text=True, timeout=20).stdout
         self.assertEqual(parse_probe(out), ({"/x": 4.9}, {"/y": True}))
+
+
+class Debounce(unittest.TestCase):
+    def test_single_snapshot_blip_is_not_reported(self):
+        c = ChangeConfirmer(2)
+        self.assertEqual(c.offer(("HEALTHY",)), "change seen 1/2, waiting to confirm")
+        self.assertEqual(c.offer(("HEALTHY",)), "report")
+        self.assertEqual(c.offer(("SENSORS_OFF",)), "change seen 1/2, waiting to confirm")   # the blip
+        self.assertEqual(c.offer(("HEALTHY",)), "unchanged")                                 # back: nothing reported
+        self.assertEqual(c.offer(("SENSOR_SILENT:dvl",)), "change seen 1/2, waiting to confirm")
+        self.assertEqual(c.offer(("SENSOR_SILENT:dvl",)), "report")                         # real fault
+        self.assertEqual(c.offer(("SENSOR_SILENT:dvl",)), "unchanged")
+
+    def test_confirm_one_reports_immediately(self):
+        self.assertEqual(ChangeConfirmer(1).offer(("X",)), "report")
+
+    def test_jsonl_line_is_one_line(self):
+        self.assertNotIn("\n", snap().to_json(indent=None))
 
 
 class Llm(unittest.TestCase):
