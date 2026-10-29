@@ -116,6 +116,13 @@ class Playbook(unittest.TestCase):
         top = playbook.match(f, self.entries)[0]
         self.assertIn("DVL", top.title)
 
+    def test_one_shared_word_is_not_a_match(self):
+        from supervisor.rules import Finding
+        f = Finding("SENSOR_FROZEN", "critical", "depth frozen", keywords=("depth", "stale", "frozen", "stuck", "unchanged"))
+        titles = [e.title for e in playbook.match(f, self.entries)]
+        self.assertNotIn("ZED depth reads ~25% short underwater", titles)
+        self.assertTrue(all("frozen" in t.lower() or "stale" in t.lower() for t in titles), titles)
+
     def test_link_down_matches_the_router_entry(self):
         f = triage(snap(graph=False))[0]
         titles = " ".join(e.title for e in playbook.match(f, self.entries))
@@ -253,6 +260,16 @@ class Llm(unittest.TestCase):
         self.assertLess(text.index("SENSOR_FROZEN"), text.index("ESTIMATOR_UNHEALTHY"))
         self.assertIn("30.0 Hz, payload frozen", text)
         self.assertNotIn("/barracuda/ping1d/range: 30.0 Hz\n", text)
+
+    def test_playbook_match_must_name_a_shown_entry(self):
+        from supervisor.llm import validate_playbook_match
+        shown = [playbook.Entry("DVL topic silent while the estimator still subscribes (injected 09/24)")]
+        ok = validate_playbook_match({"playbook_match": shown[0].title}, shown)
+        self.assertEqual(ok["playbook_match"], shown[0].title)
+        bad = validate_playbook_match({"playbook_match": "ESTIMATOR_SILENT"}, shown)
+        self.assertIsNone(bad["playbook_match"])
+        self.assertEqual(bad["playbook_match_rejected"], "ESTIMATOR_SILENT")
+        self.assertIsNone(validate_playbook_match({"playbook_match": None}, shown)["playbook_match"])
 
     def test_json_extraction_from_chatty_output(self):
         self.assertEqual(parse_json_object('Sure! {"diagnosis": "dvl"} hope that helps'),

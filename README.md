@@ -120,8 +120,12 @@ single-shot false positive on depth in that run led to a stricter detector
 the frozen depth after four prompt changes (severity ordering, "frozen means
 failed", frozen marked in every evidence line and in the topic list): the model
 went from naming the frozen sensor 0 of 3 times to 3 of 3, though it still
-aims its action at the estimator rather than the sensor driver. Details and
-the next runs in `runs/`.
+aims its action at the estimator rather than the sensor driver. Run 12 repeated
+that on a bench without the replay-loop defect and confirmed it (3 of 3 named,
+1 of 3 with the sensor-side action). Its log also showed keyword retrieval
+feeding the model irrelevant playbook entries on one shared word, so retrieval
+now needs two shared keywords and the model's `playbook_match` is validated
+against the entries it was shown. Details and the next runs in `runs/`.
 
 A bench note for anyone reproducing these: `ros2 bag play --loop
 --start-offset N` restarts each loop at offset 0, not N, so a bag with a quiet

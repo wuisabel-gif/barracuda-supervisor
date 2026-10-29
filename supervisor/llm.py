@@ -94,7 +94,23 @@ class OpenAICompatible:
         except (urllib.error.URLError, json.JSONDecodeError, TimeoutError) as exc:
             return {"error": f"model call failed: {exc}"}
         text = raw.get("choices", [{}])[0].get("message", {}).get("content", "") or ""
-        return parse_json_object(text) or {"error": "model returned no JSON object", "raw": text[:500]}
+        answer = parse_json_object(text)
+        if answer is None:
+            return {"error": "model returned no JSON object", "raw": text[:500]}
+        return validate_playbook_match(answer, entries)
+
+
+def validate_playbook_match(answer: dict, entries: list[Entry]) -> dict:
+    """The model echoes whatever title it was shown, or invents one (runs 04 to 12).
+    Keep the field only when it names an entry it was actually given."""
+    claimed = answer.get("playbook_match")
+    if claimed is None:
+        return answer
+    titles = {e.title for e in entries}
+    if claimed not in titles:
+        answer["playbook_match_rejected"] = claimed
+        answer["playbook_match"] = None
+    return answer
 
 
 def parse_json_object(text: str) -> Optional[dict]:

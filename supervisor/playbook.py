@@ -52,12 +52,15 @@ def load(path: str | Path) -> list[Entry]:
     return entries
 
 
-def match(finding: Finding, entries: list[Entry], limit: int = 3) -> list[Entry]:
-    """Entries whose text shares the most keywords with the finding."""
+def match(finding: Finding, entries: list[Entry], limit: int = 3, min_hits: int = 2) -> list[Entry]:
+    """Entries sharing at least `min_hits` keywords with the finding, best first.
+
+    One shared word is noise: "depth" alone pulled the ZED-depth and phantom-landmark
+    entries onto a frozen-altimeter finding (run 12) and the model then echoed them."""
     scored = []
     for entry in entries:
         score = sum(1 for kw in finding.keywords if kw.lower() in entry.text)
-        if score:
+        if score >= min_hits:
             scored.append((score, entry))
     scored.sort(key=lambda s: -s[0])
     return [e for _, e in scored[:limit]]
