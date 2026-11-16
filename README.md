@@ -195,6 +195,18 @@ Use a non-thinking model tag. Thinking variants return their answer in a
 `reasoning` field and leave `content` empty, which shows up here as "model
 returned no JSON object".
 
+In `watch` the model answers on a background thread. The rules report prints
+first and the next snapshot is taken on schedule; the explanation follows when
+the model is done, tagged with the snapshot it explains. If a new report
+arrives while the model is still answering, that report gets no explanation.
+
+The rules also read the estimator's own log. Three or more `Skipping <input>
+sample: <reason>` lines in the log tail raise `ESTIMATOR_SKIPPING` with the
+reason and a hint (missing TF, missing frame_id, non-finite data, stalled IMU).
+This is the case where every topic rate looks healthy and the estimate is
+still dead-reckoning. A saturated altimeter is skipped on purpose and is not
+reported. Not yet validated on the bench.
+
 Recovery actions are listed with `barracuda-supervisor recover` and only ever
 print the command unless `--execute` is given and the operator types `yes`.
 

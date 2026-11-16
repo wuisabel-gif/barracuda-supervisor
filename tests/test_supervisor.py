@@ -3,12 +3,13 @@ import base64
 import json
 import pathlib
 import tempfile
+import threading
 import unittest
 
 from supervisor import playbook, recovery
-from supervisor.cli import ChangeConfirmer, main
+from supervisor.cli import ChangeConfirmer, ModelWorker, main
 from supervisor.llm import build_prompt, parse_json_object
-from supervisor.rules import triage
+from supervisor.rules import skipped_inputs, triage
 from supervisor.snapshot import (ALL_TOPICS, HEALTH_TOPICS, SENSOR_TOPICS, Snapshot, TopicState,
                                  parse_probe, probe_script)
 
@@ -354,6 +355,69 @@ class Llm(unittest.TestCase):
                          {"diagnosis": "dvl"})
         self.assertIsNone(parse_json_object("no json here"))
         self.assertIsNone(parse_json_object(json.dumps([1, 2])))
+
+
+TF_LINE = ("[estimator_node-3] [WARN] [1790311300.575548566] [barracuda.estimator]: Skipping DVL sample: "
+           "could not resolve static sensor TF barracuda/base_link <- barracuda/dvl_link")
+
+
+class SkippingRule(unittest.TestCase):
+    def with_logs(self, logs):
+        s = snap()
+        s.logs = logs
+        return triage(s)
+
+    def test_repeated_skip_is_reported_with_the_reason_and_a_tf_hint(self):
+        f = [x for x in self.with_logs([TF_LINE] * 5) if x.kind == "ESTIMATOR_SKIPPING"]
+        self.assertEqual(len(f), 1)
+        self.assertIn("DVL", f[0].summary)
+        self.assertIn("static sensor TF", f[0].summary)
+        self.assertIn("barracuda_description", f[0].recommendation)
+        self.assertIn("5 lines", f[0].evidence[0])
+
+    def test_one_or_two_lines_are_a_startup_race_not_a_finding(self):
+        self.assertEqual(kinds(self.with_logs([TF_LINE] * 2)), ["HEALTHY"])
+
+    def test_saturated_altimeter_is_not_a_fault(self):
+        line = "[WARN] [1.0] [barracuda.estimator]: Skipping altimeter sample: range 0.50 m outside [0.55, 30.00]"
+        self.assertEqual(kinds(self.with_logs([line] * 20)), ["HEALTHY"])
+
+    def test_numbers_and_colour_codes_do_not_split_one_reason_into_many(self):
+        logs = [f"\x1b[33m[WARN] [{i}.5] [barracuda.estimator]: Skipping DVL sample: latest IMU angular "
+                f"velocity is too old for lever-arm compensation ({i * 0.1:.2f} s)\x1b[0m" for i in range(4)]
+        got = skipped_inputs(logs)
+        self.assertEqual(len(got), 1)
+        self.assertEqual(got[0][0], "DVL")
+        self.assertEqual(got[0][2], 4)
+        self.assertIn("IMU first", self.with_logs(logs)[0].recommendation)
+
+    def test_two_inputs_rejected_give_two_findings(self):
+        imu = "[WARN] [1.0] [barracuda.estimator]: Skipping IMU sample: non-finite accel/gyro."
+        self.assertEqual(kinds(self.with_logs([TF_LINE] * 3 + [imu] * 3)).count("ESTIMATOR_SKIPPING"), 2)
+
+
+class ModelOffTheDetectionThread(unittest.TestCase):
+    def test_submit_returns_while_the_model_is_still_thinking_and_refuses_a_second_job(self):
+        release, started, done = threading.Event(), threading.Event(), []
+        worker = ModelWorker()
+
+        def slow():
+            started.set()
+            release.wait(5)
+            done.append("first")
+
+        self.assertTrue(worker.submit(slow))          # returns at once; the model has not answered
+        self.assertTrue(started.wait(2))
+        self.assertEqual(done, [])
+        self.assertTrue(worker.busy())
+        self.assertFalse(worker.submit(lambda: done.append("second")))   # one slot, no queue
+        release.set()
+        worker.join(2)
+        self.assertEqual(done, ["first"])
+        self.assertTrue(worker.submit(lambda: done.append("third")))     # free again
+        worker.join(2)
+        self.assertEqual(done, ["first", "third"])
+
 
 
 if __name__ == "__main__":

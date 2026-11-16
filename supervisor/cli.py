@@ -6,6 +6,7 @@ import json
 import re
 import os
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -49,7 +50,48 @@ class ChangeConfirmer:
         return f"change seen {self.seen}/{self.confirm}, waiting to confirm"
 
 
-def _report(snap: Snapshot, args) -> list:
+class ModelWorker:
+    """Runs one model question at a time on a background thread.
+
+    The local model took 46-59 s per answer in runs 04-05. Asked inline, `watch`
+    would sit blind for that long right after a fault, which is when the next
+    snapshot matters most. One slot, no queue: an explanation of a finding set
+    that has already changed is not worth waiting for.
+    """
+
+    def __init__(self) -> None:
+        self._thread = None
+
+    def busy(self) -> bool:
+        return self._thread is not None and self._thread.is_alive()
+
+    def submit(self, job) -> bool:
+        if self.busy():
+            return False
+        self._thread = threading.Thread(target=job, daemon=True)
+        self._thread.start()
+        return True
+
+    def join(self, timeout=None) -> None:
+        if self._thread is not None:
+            self._thread.join(timeout)
+
+
+def _ask_model(snap: Snapshot, findings: list, matched: list, args) -> None:
+    model = OpenAICompatible(args.llm_url, args.llm_model, os.environ.get(args.api_key_env))
+    t0 = time.monotonic()
+    try:
+        answer = model.diagnose(snap, findings, matched)
+    except Exception as exc:  # a model failure must never take the watcher down with it
+        answer = {"error": f"{type(exc).__name__}: {exc}"}
+    # one print call so a background answer cannot interleave with a rules report;
+    # the snapshot time says which report it explains
+    print(f"-- model {args.llm_model}, {time.monotonic() - t0:.1f} s, for snapshot {snap.time} --\n"
+          + json.dumps(answer, indent=2), flush=True)
+
+
+def _report(snap: Snapshot, args, worker: ModelWorker = None) -> list:
+    """Print the rules report now. With `worker` the model answers later, off this thread."""
     findings = triage(snap)
     entries = pb.load(args.playbook) if Path(args.playbook).exists() else []
     print(f"== {snap.time} {snap.host} ==")
@@ -59,14 +101,13 @@ def _report(snap: Snapshot, args) -> list:
             print(f"    playbook: {e.title}")
             if "Fix" in e.fields:
                 print(f"      fix last time: {e.fields['Fix']}")
-    if args.llm_url:
-        model = OpenAICompatible(args.llm_url, args.llm_model, os.environ.get(args.api_key_env))
-        matched = [e for f in findings for e in pb.match(f, entries)]
-        t0 = time.monotonic()
-        answer = model.diagnose(snap, findings, matched)
-        print(f"-- model {args.llm_model}, {time.monotonic() - t0:.1f} s --")
-        print(json.dumps(answer, indent=2))
     sys.stdout.flush()   # watch runs for hours under nohup; a lost buffer is a lost run record
+    if args.llm_url:
+        matched = [e for f in findings for e in pb.match(f, entries)]
+        if worker is None:
+            _ask_model(snap, findings, matched, args)
+        elif not worker.submit(lambda: _ask_model(snap, findings, matched, args)):
+            print("-- model still answering the previous report; no explanation for this one --", flush=True)
     return findings
 
 
@@ -119,6 +160,7 @@ def main(argv=None) -> int:
 
     if args.cmd == "watch":
         confirmer = ChangeConfirmer(args.confirm)
+        worker = ModelWorker()
         held = None
         while True:
             snap = collect(runner, hz_window_s=args.hz_window)
@@ -126,7 +168,7 @@ def main(argv=None) -> int:
             kinds = tuple(sorted(finding_key(f) for f in triage(snap)))
             verdict = confirmer.offer(kinds)
             if verdict == "report":
-                _report(snap, args)
+                _report(snap, args, worker)
                 if args.log:
                     with open(args.log, "a") as fh:
                         fh.write(snap.to_json(indent=None) + "\n")

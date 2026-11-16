@@ -5,6 +5,8 @@ Each Finding names its evidence so the recommendation can be checked by hand.
 """
 from __future__ import annotations
 
+import re
+from collections import Counter
 from dataclasses import dataclass, field
 
 from .snapshot import DEPTH_TOPIC, DEPTH_TRAVEL_M, DVL_TOPIC, ESTIMATOR_TOPICS, HEALTH_TOPICS, SENSOR_TOPICS, Snapshot
@@ -12,7 +14,7 @@ from .snapshot import DEPTH_TOPIC, DEPTH_TRAVEL_M, DVL_TOPIC, ESTIMATOR_TOPICS, 
 
 @dataclass
 class Finding:
-    kind: str            # PROBE_FAILED, LINK_DOWN, SENSORS_OFF, SENSOR_SILENT, SENSOR_FROZEN, SENSORS_FROZEN, ESTIMATOR_SILENT, ESTIMATOR_UNHEALTHY, DISK_FULL, HEALTHY
+    kind: str            # PROBE_FAILED, LINK_DOWN, SENSORS_OFF, SENSOR_SILENT, SENSOR_FROZEN, SENSORS_FROZEN, ESTIMATOR_SILENT, ESTIMATOR_SKIPPING, ESTIMATOR_UNHEALTHY, DISK_FULL, HEALTHY
     severity: str        # critical | warning | info
     summary: str
     evidence: list[str] = field(default_factory=list)
@@ -33,6 +35,43 @@ def _depth_travel_line(snap: Snapshot) -> str:
         return f"{DVL_TOPIC}: {abs(tz):.2f} m of vertical travel in the same window, so the altimeter reading should have moved"
     # judged in an earlier window that had motion; held (watch latch) while the reading stays identical
     return f"{DVL_TOPIC}: {abs(tz or 0):.2f} m of vertical travel now; the reading has not changed since the window that showed motion"
+
+
+# The estimator says why it drops an input: "Skipping DVL sample: could not resolve
+# static sensor TF ...". Run 01 and run 05 were both diagnosable from these lines alone.
+_SKIP = re.compile(r"Skipping (?:invalid )?(?P<what>[A-Za-z ]+?)(?: sample| detections)?: (?P<why>.*)")
+_ANSI = re.compile(r"\x1b\[[0-9;]*m")
+SKIP_MIN_LINES = 3   # in the log tail; one or two are start-up races
+# (substring of the reason, what it means). First match wins.
+_SKIP_HINTS = (
+    ("TF", "a sensor frame is missing from TF: is barracuda_description / robot_state_publisher up, "
+           "and does the message frame_id match the URDF?"),
+    ("frame_id", "the driver publishes without a frame_id; fix the driver config, not the estimator"),
+    ("non-finite", "the sensor itself is sending NaN/inf; treat the sensor as failed"),
+    ("too old", "the IMU stream the DVL correction depends on has stalled; check the IMU first"),
+    ("latest", "the IMU stream the DVL correction depends on has stalled; check the IMU first"),
+)
+
+
+def skipped_inputs(logs: list[str]) -> list[tuple[str, str, int]]:
+    """(input, reason, count) for each input the estimator keeps rejecting in the log tail.
+
+    ponytail: counts lines in the tail, not a rate, and has no age filter, so a fixed
+    fault lingers until newer lines push it out. Add stamp-vs-snapshot ageing if a
+    quiet stack keeps a stale report alive.
+    """
+    seen: Counter = Counter()
+    for line in logs:
+        m = _SKIP.search(_ANSI.sub("", line))
+        if not m:
+            continue
+        why = m.group("why").strip()
+        # a saturated altimeter (sub near the floor or surface) is rejected on purpose
+        # and often: 13 % of the 07/12 bag. Not a fault.
+        if "outside" in why:
+            continue
+        seen[(m.group("what").strip(), re.sub(r"[-+]?\d+(\.\d+)?", "#", why))] += 1
+    return [(what, why, n) for (what, why), n in seen.most_common() if n >= SKIP_MIN_LINES]
 
 
 def triage(snap: Snapshot) -> list[Finding]:
@@ -114,6 +153,17 @@ def triage(snap: Snapshot) -> list[Finding]:
             [f"{t}: {_describe(snap, t)}" for t in ESTIMATOR_TOPICS],
             "the estimator node is down or wedged; read its log before restarting anything",
             ("estimator", "wedge", "readers", "silent"),
+        ))
+
+    for what, why, n in skipped_inputs(snap.logs):
+        hint = next((h for key, h in _SKIP_HINTS if key in why), "read the full estimator log around these lines")
+        findings.append(Finding(
+            "ESTIMATOR_SKIPPING", "warning",
+            f"the estimator is rejecting {what} input: {why[:90]}",
+            [f"log tail: {n} lines 'Skipping {what} ...: {why[:120]}'"],
+            f"{what} is arriving but not being used, so rates look fine while the estimate "
+            f"dead-reckons. {hint}",
+            (what.lower(), "estimator", "skipping", "tf", "frame"),
         ))
 
     for t in HEALTH_TOPICS:
